@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Living ASCII Portrait</title><link rel="stylesheet" href="style.css"></head>
+<body><main class="app">
+<header><div><h1>Living ASCII Portrait</h1><p>Turn an image into a moving character portrait.</p></div>
+<div class="controls"><button id="modeBtn">Mode: Interactive</button><button id="pauseBtn">Pause</button><button id="invertBtn">Invert</button></div></header>
+<section class="toolbar"><label class="upload">Upload image<input id="file" type="file" accept="image/*"></label>
+<label>Density <input id="density" type="range" min="5" max="24" value="12"></label>
+<label>Motion <input id="motion" type="range" min="0" max="100" value="45"></label>
+<label>Color <input id="color" type="color" value="#65ff9a"></label>
+<button id="resetBtn">Reset</button></section>
+<div class="stage" id="stage"><pre id="output" aria-label="ASCII portrait"></pre><canvas id="canvas" hidden></canvas>
+<div class="hint" id="hint">Upload a photo to begin</div></div>
+<footer><span>Mouse movement distorts the character field in Interactive mode.</span><span>Works locally in your browser.</span></footer>
+</main><script src="src/main.js"></script></body></html>
