@@ -1,30 +1,296 @@
+
 (() => {
- const output=document.getElementById('output'), stage=document.getElementById('stage'), fileInput=document.getElementById('file');
- const density=document.getElementById('density'), motion=document.getElementById('motion'), color=document.getElementById('color');
- const modeBtn=document.getElementById('modeBtn'), pauseBtn=document.getElementById('pauseBtn'), invertBtn=document.getElementById('invertBtn'), resetBtn=document.getElementById('resetBtn'), hint=document.getElementById('hint');
- const ramp='@%#*+=-:. '; let image=null, mode='interactive', paused=false, invert=false, mouse={x:.5,y:.5}, frame=0, last='';
- const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d',{willReadFrequently:true});
- stage.addEventListener('pointermove',e=>{const r=stage.getBoundingClientRect();mouse.x=(e.clientX-r.left)/r.width;mouse.y=(e.clientY-r.top)/r.height});
- fileInput.addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;const url=URL.createObjectURL(f);const im=new Image();im.onload=()=>{image=im;hint.style.display='none';URL.revokeObjectURL(url);};im.src=url;});
- modeBtn.onclick=()=>{mode=mode==='interactive'?'terminal':'interactive';modeBtn.textContent='Mode: '+(mode==='interactive'?'Interactive':'Terminal');stage.classList.toggle('terminal',mode==='terminal');stage.classList.toggle('interactive',mode==='interactive')};
- pauseBtn.onclick=()=>{paused=!paused;pauseBtn.textContent=paused?'Resume':'Pause'};
- invertBtn.onclick=()=>invert=!invert;
- color.oninput=()=>output.style.color=color.value;
- resetBtn.onclick=()=>{density.value=12;motion.value=45;color.value='#65ff9a';output.style.color=color.value;invert=false;mouse={x:.5,y:.5}};
- function render(){
-   requestAnimationFrame(render); if(paused||!image)return; frame+=.035;
-   const cols=Number(density.value)*8; const aspect=image.height/image.width; const rows=Math.max(1,Math.round(cols*aspect*.48));
-   canvas.width=cols;canvas.height=rows;ctx.drawImage(image,0,0,cols,rows);const pixels=ctx.getImageData(0,0,cols,rows).data;
-   let result='';const strength=Number(motion.value)/100;
-   for(let y=0;y<rows;y++){for(let x=0;x<cols;x++){
-     const i=(y*cols+x)*4;let lum=(pixels[i]*.299+pixels[i+1]*.587+pixels[i+2]*.114)/255;
-     if(invert)lum=1-lum;
-     const wave=Math.sin(x*.23+frame)*Math.cos(y*.18-frame*.7)*strength*.18;
-     const drift=(mode==='interactive'?Math.sin((x/cols-mouse.x)*9+(y/rows-mouse.y)*9+frame)*strength*.08:Math.sin(frame+x*.07+y*.09)*strength*.035);
-     lum=Math.max(0,Math.min(1,lum+wave+drift));
-     const idx=Math.min(ramp.length-1,Math.floor((1-lum)*(ramp.length-1)));result+=ramp[idx];
-   }result+='\n';}
-   if(result!==last){output.textContent=result;last=result}
- }
- render();
+  const $ = id => document.getElementById(id);
+
+  const output = $('output');
+  const stage = $('stage');
+  const fileInput = $('file');
+  const density = $('density');
+  const motion = $('motion');
+  const color = $('color');
+  const modeBtn = $('modeBtn');
+  const pauseBtn = $('pauseBtn');
+  const invertBtn = $('invertBtn');
+  const resetBtn = $('resetBtn');
+  const hint = $('hint');
+
+  const ramp = '@%#*+=-:. ';
+
+  let image = null;
+  let mode = 'interactive';
+  let paused = false;
+  let invert = false;
+  let frame = 0;
+
+  let mouse = { x: 0.5, y: 0.5 };
+  let landmarks = null;
+  let faceMesh = null;
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', {
+    willReadFrequently: true
+  });
+
+  const eyeCanvas = document.createElement('canvas');
+  const eyeCtx = eyeCanvas.getContext('2d', {
+    willReadFrequently: true
+  });
+
+  // Track cursor position
+  stage.addEventListener('pointermove', e => {
+    const rect = stage.getBoundingClientRect();
+
+    mouse.x = (e.clientX - rect.left) / rect.width;
+    mouse.y = (e.clientY - rect.top) / rect.height;
+  });
+
+  // Initialize MediaPipe face detection
+  async function initializeFaceMesh() {
+    if (faceMesh) return faceMesh;
+
+    faceMesh = new FaceMesh({
+      locateFile: file =>
+        `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+    });
+
+    faceMesh.setOptions({
+      maxNumFaces: 1,
+      refineLandmarks: true,
+      minDetectionConfidence: 0.5,
+      minTrackingConfidence: 0.5
+    });
+
+    faceMesh.onResults(results => {
+      landmarks =
+        results.multiFaceLandmarks?.[0] || null;
+    });
+
+    return faceMesh;
+  }
+
+  // Upload image
+  fileInput.addEventListener('change', async e => {
+    const file = e.target.files[0];
+
+    if (!file) return;
+
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onload = async () => {
+      image = img;
+      landmarks = null;
+
+      hint.style.display = 'none';
+
+      try {
+        const mesh = await initializeFaceMesh();
+        await mesh.send({ image: img });
+      } catch (error) {
+        console.error(error);
+        alert('Face detection failed. Check your internet connection.');
+      }
+
+      URL.revokeObjectURL(url);
+    };
+
+    img.src = url;
+  });
+
+  // Make eyes follow the cursor
+  function moveEyes() {
+    if (!landmarks || mode !== 'interactive') return;
+
+    const width = canvas.width;
+    const height = canvas.height;
+
+    // MediaPipe iris landmark positions
+    const eyes = [
+      { iris: 468, corners: [33, 133] },
+      { iris: 473, corners: [362, 263] }
+    ];
+
+    for (const eye of eyes) {
+      const iris = landmarks[eye.iris];
+      const cornerA = landmarks[eye.corners[0]];
+      const cornerB = landmarks[eye.corners[1]];
+
+      if (!iris || !cornerA || !cornerB) continue;
+
+      const x = iris.x * width;
+      const y = iris.y * height;
+
+      const eyeWidth = Math.hypot(
+        (cornerA.x - cornerB.x) * width,
+        (cornerA.y - cornerB.y) * height
+      );
+
+      const radius = Math.max(1, eyeWidth * 0.11);
+
+      const dx = mouse.x * width - x;
+      const dy = mouse.y * height - y;
+
+      const distance = Math.hypot(dx, dy) || 1;
+
+      const movement = eyeWidth * 0.12;
+
+      const targetX = x + (dx / distance) * movement;
+      const targetY = y + (dy / distance) * movement;
+
+      eyeCtx.save();
+
+      eyeCtx.beginPath();
+      eyeCtx.arc(
+        targetX,
+        targetY,
+        radius,
+        0,
+        Math.PI * 2
+      );
+      eyeCtx.clip();
+
+      eyeCtx.drawImage(
+        canvas,
+        x - radius,
+        y - radius,
+        radius * 2,
+        radius * 2,
+        targetX - radius,
+        targetY - radius,
+        radius * 2,
+        radius * 2
+      );
+
+      eyeCtx.restore();
+    }
+  }
+
+  // Switch modes
+  modeBtn.onclick = () => {
+    mode =
+      mode === 'interactive'
+        ? 'terminal'
+        : 'interactive';
+
+    modeBtn.textContent =
+      'Mode: ' +
+      (mode === 'interactive' ? 'Interactive' : 'Terminal');
+
+    stage.classList.toggle(
+      'terminal',
+      mode === 'terminal'
+    );
+
+    stage.classList.toggle(
+      'interactive',
+      mode === 'interactive'
+    );
+  };
+
+  // Pause animation
+  pauseBtn.onclick = () => {
+    paused = !paused;
+    pauseBtn.textContent = paused ? 'Resume' : 'Pause';
+  };
+
+  // Invert brightness
+  invertBtn.onclick = () => {
+    invert = !invert;
+  };
+
+  // Change ASCII color
+  color.oninput = () => {
+    output.style.color = color.value;
+  };
+
+  // Reset settings
+  resetBtn.onclick = () => {
+    density.value = 12;
+    motion.value = 35;
+    color.value = '#65ff9a';
+    output.style.color = color.value;
+    invert = false;
+    mouse = { x: 0.5, y: 0.5 };
+  };
+
+  // Animation loop
+  function animate() {
+    requestAnimationFrame(animate);
+
+    if (paused || !image) return;
+
+    frame += 0.035;
+
+    const cols = Number(density.value) * 8;
+
+    const rows = Math.max(
+      1,
+      Math.round(
+        cols * image.height / image.width * 0.48
+      )
+    );
+
+    canvas.width = eyeCanvas.width = cols;
+    canvas.height = eyeCanvas.height = rows;
+
+    // Draw original portrait
+    ctx.clearRect(0, 0, cols, rows);
+    ctx.drawImage(image, 0, 0, cols, rows);
+
+    // Draw portrait into eye animation canvas
+    eyeCtx.clearRect(0, 0, cols, rows);
+    eyeCtx.drawImage(canvas, 0, 0);
+
+    // Apply eye movement
+    moveEyes();
+
+    const pixels = eyeCtx.getImageData(
+      0, 0, cols, rows
+    ).data;
+
+    const strength = Number(motion.value) / 100;
+
+    let ascii = '';
+
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        const i = (y * cols + x) * 4;
+
+        let brightness = (
+          pixels[i] * 0.299 +
+          pixels[i + 1] * 0.587 +
+          pixels[i + 2] * 0.114
+        ) / 255;
+
+        if (invert) {
+          brightness = 1 - brightness;
+        }
+
+        const wave =
+          Math.sin(x * 0.23 + frame) *
+          Math.cos(y * 0.18 - frame * 0.7) *
+          strength * 0.12;
+
+        brightness = Math.max(
+          0,
+          Math.min(1, brightness + wave)
+        );
+
+        const index = Math.min(
+          ramp.length - 1,
+          Math.floor(
+            (1 - brightness) * (ramp.length - 1)
+          )
+        );
+
+        ascii += ramp[index];
+      }
+
+      ascii += '\n';
+    }
+
+    output.textContent = ascii;
+  }
+
+  animate();
 })();
