@@ -16,15 +16,23 @@
 
   const ramp = '@%#*+=-:. ';
 
+  // MediaPipe face oval landmark indices
+  const FACE_OVAL = [
+    10,338,297,332,284,251,389,356,454,323,
+    361,288,397,365,379,378,400,377,152,148,
+    176,149,150,136,172,58,132,93,234,127,
+    162,21,54,103,67,109
+  ];
+
   let image = null;
+  let landmarks = null;
+  let faceMesh = null;
   let mode = 'interactive';
   let paused = false;
   let invert = false;
   let frame = 0;
 
   let mouse = { x: 0.5, y: 0.5 };
-  let landmarks = null;
-  let faceMesh = null;
 
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', {
@@ -36,15 +44,17 @@
     willReadFrequently: true
   });
 
-  // Track cursor position
-  stage.addEventListener('pointermove', e => {
-    const rect = stage.getBoundingClientRect();
+  let faceCrop = null;
 
-    mouse.x = (e.clientX - rect.left) / rect.width;
-    mouse.y = (e.clientY - rect.top) / rect.height;
+  // Cursor tracking
+  stage.addEventListener('pointermove', e => {
+    const r = stage.getBoundingClientRect();
+
+    mouse.x = (e.clientX - r.left) / r.width;
+    mouse.y = (e.clientY - r.top) / r.height;
   });
 
-  // Initialize MediaPipe face detection
+  // Face detection
   async function initializeFaceMesh() {
     if (faceMesh) return faceMesh;
 
@@ -56,8 +66,8 @@
     faceMesh.setOptions({
       maxNumFaces: 1,
       refineLandmarks: true,
-      minDetectionConfidence: 0.5,
-      minTrackingConfidence: 0.5
+      minDetectionConfidence: 0.6,
+      minTrackingConfidence: 0.6
     });
 
     faceMesh.onResults(results => {
@@ -69,7 +79,7 @@
   }
 
   // Upload image
-  fileInput.addEventListener('change', async e => {
+  fileInput.addEventListener('change', e => {
     const file = e.target.files[0];
 
     if (!file) return;
@@ -80,15 +90,20 @@
     img.onload = async () => {
       image = img;
       landmarks = null;
+      faceCrop = null;
 
       hint.style.display = 'none';
 
       try {
         const mesh = await initializeFaceMesh();
         await mesh.send({ image: img });
-      } catch (error) {
-        console.error(error);
-        alert('Face detection failed. Check your internet connection.');
+
+        if (!landmarks) {
+          alert('No face detected. Please upload a clear face photo.');
+        }
+      } catch (err) {
+        console.error(err);
+        alert('Face detection failed. Check your internet.');
       }
 
       URL.revokeObjectURL(url);
@@ -97,14 +112,90 @@
     img.src = url;
   });
 
-  // Make eyes follow the cursor
-  function moveEyes() {
-    if (!landmarks || mode !== 'interactive') return;
+  // Calculate face-only crop
+  function calculateFaceCrop() {
+    if (!landmarks) return null;
 
-    const width = canvas.width;
-    const height = canvas.height;
+    const points = FACE_OVAL.map(index => landmarks[index]);
 
-    // MediaPipe iris landmark positions
+    if (points.some(p => !p)) return null;
+
+    const xs = points.map(p => p.x * image.width);
+    const ys = points.map(p => p.y * image.height);
+
+    let minX = Math.min(...xs);
+    let maxX = Math.max(...xs);
+    let minY = Math.min(...ys);
+    let maxY = Math.max(...ys);
+
+    // Small padding around the face
+    const padX = (maxX - minX) * 0.04;
+    const padY = (maxY - minY) * 0.04;
+
+    minX = Math.max(0, minX - padX);
+    minY = Math.max(0, minY - padY);
+    maxX = Math.min(image.width, maxX + padX);
+    maxY = Math.min(image.height, maxY + padY);
+
+    return {
+      x: minX,
+      y: minY,
+      width: maxX - minX,
+      height: maxY - minY,
+      points
+    };
+  }
+
+  // Convert original face landmarks to cropped canvas coordinates
+  function mapPoint(p, width, height) {
+    return {
+      x: ((p.x * image.width - faceCrop.x) /
+        faceCrop.width) * width,
+
+      y: ((p.y * image.height - faceCrop.y) /
+        faceCrop.height) * height
+    };
+  }
+
+  // Create face mask: everything outside the face stays black
+  function drawFaceOnly(width, height) {
+    ctx.clearRect(0, 0, width, height);
+
+    ctx.save();
+    ctx.beginPath();
+
+    faceCrop.points.forEach((p, i) => {
+      const point = mapPoint(p, width, height);
+
+      if (i === 0) {
+        ctx.moveTo(point.x, point.y);
+      } else {
+        ctx.lineTo(point.x, point.y);
+      }
+    });
+
+    ctx.closePath();
+    ctx.clip();
+
+    ctx.drawImage(
+      image,
+      faceCrop.x,
+      faceCrop.y,
+      faceCrop.width,
+      faceCrop.height,
+      0,
+      0,
+      width,
+      height
+    );
+
+    ctx.restore();
+  }
+
+  // Eyes follow pointer
+  function moveEyes(width, height) {
+    if (mode !== 'interactive' || !landmarks) return;
+
     const eyes = [
       { iris: 468, corners: [33, 133] },
       { iris: 473, corners: [362, 263] }
@@ -112,30 +203,28 @@
 
     for (const eye of eyes) {
       const iris = landmarks[eye.iris];
-      const cornerA = landmarks[eye.corners[0]];
-      const cornerB = landmarks[eye.corners[1]];
 
-      if (!iris || !cornerA || !cornerB) continue;
+      if (!iris) continue;
 
-      const x = iris.x * width;
-      const y = iris.y * height;
+      const a = mapPoint(landmarks[eye.corners[0]], width, height);
+      const b = mapPoint(landmarks[eye.corners[1]], width, height);
+      const p = mapPoint(iris, width, height);
 
       const eyeWidth = Math.hypot(
-        (cornerA.x - cornerB.x) * width,
-        (cornerA.y - cornerB.y) * height
+        a.x - b.x,
+        a.y - b.y
       );
 
-      const radius = Math.max(1, eyeWidth * 0.11);
+      const radius = Math.max(1, eyeWidth * 0.10);
 
-      const dx = mouse.x * width - x;
-      const dy = mouse.y * height - y;
-
+      const dx = mouse.x * width - p.x;
+      const dy = mouse.y * height - p.y;
       const distance = Math.hypot(dx, dy) || 1;
 
-      const movement = eyeWidth * 0.12;
+      const shift = eyeWidth * 0.10;
 
-      const targetX = x + (dx / distance) * movement;
-      const targetY = y + (dy / distance) * movement;
+      const targetX = p.x + dx / distance * shift;
+      const targetY = p.y + dy / distance * shift;
 
       eyeCtx.save();
 
@@ -147,12 +236,13 @@
         0,
         Math.PI * 2
       );
+
       eyeCtx.clip();
 
       eyeCtx.drawImage(
         canvas,
-        x - radius,
-        y - radius,
+        p.x - radius,
+        p.y - radius,
         radius * 2,
         radius * 2,
         targetX - radius,
@@ -165,45 +255,33 @@
     }
   }
 
-  // Switch modes
+  // Mode switch
   modeBtn.onclick = () => {
-    mode =
-      mode === 'interactive'
-        ? 'terminal'
-        : 'interactive';
+    mode = mode === 'interactive'
+      ? 'terminal'
+      : 'interactive';
 
     modeBtn.textContent =
       'Mode: ' +
       (mode === 'interactive' ? 'Interactive' : 'Terminal');
 
-    stage.classList.toggle(
-      'terminal',
-      mode === 'terminal'
-    );
-
-    stage.classList.toggle(
-      'interactive',
-      mode === 'interactive'
-    );
+    stage.classList.toggle('terminal', mode === 'terminal');
+    stage.classList.toggle('interactive', mode === 'interactive');
   };
 
-  // Pause animation
   pauseBtn.onclick = () => {
     paused = !paused;
     pauseBtn.textContent = paused ? 'Resume' : 'Pause';
   };
 
-  // Invert brightness
   invertBtn.onclick = () => {
     invert = !invert;
   };
 
-  // Change ASCII color
   color.oninput = () => {
     output.style.color = color.value;
   };
 
-  // Reset settings
   resetBtn.onclick = () => {
     density.value = 12;
     motion.value = 35;
@@ -213,36 +291,38 @@
     mouse = { x: 0.5, y: 0.5 };
   };
 
-  // Animation loop
+  // Main animation
   function animate() {
     requestAnimationFrame(animate);
 
-    if (paused || !image) return;
+    if (paused || !image || !landmarks) return;
 
     frame += 0.035;
 
-    const cols = Number(density.value) * 8;
+    faceCrop = calculateFaceCrop();
+
+    if (!faceCrop) return;
+
+    const cols = Number(density.value) * 12;
 
     const rows = Math.max(
       1,
       Math.round(
-        cols * image.height / image.width * 0.48
+        cols * faceCrop.height / faceCrop.width * 0.48
       )
     );
 
     canvas.width = eyeCanvas.width = cols;
     canvas.height = eyeCanvas.height = rows;
 
-    // Draw original portrait
-    ctx.clearRect(0, 0, cols, rows);
-    ctx.drawImage(image, 0, 0, cols, rows);
+    // Draw ONLY the face
+    drawFaceOnly(cols, rows);
 
-    // Draw portrait into eye animation canvas
     eyeCtx.clearRect(0, 0, cols, rows);
     eyeCtx.drawImage(canvas, 0, 0);
 
-    // Apply eye movement
-    moveEyes();
+    // Move pupils toward cursor
+    moveEyes(cols, rows);
 
     const pixels = eyeCtx.getImageData(
       0, 0, cols, rows
@@ -256,6 +336,12 @@
       for (let x = 0; x < cols; x++) {
         const i = (y * cols + x) * 4;
 
+        // Transparent pixels outside face = empty space
+        if (pixels[i + 3] < 10) {
+          ascii += ' ';
+          continue;
+        }
+
         let brightness = (
           pixels[i] * 0.299 +
           pixels[i + 1] * 0.587 +
@@ -267,9 +353,9 @@
         }
 
         const wave =
-          Math.sin(x * 0.23 + frame) *
-          Math.cos(y * 0.18 - frame * 0.7) *
-          strength * 0.12;
+          Math.sin(x * 0.16 + frame) *
+          Math.cos(y * 0.12 - frame) *
+          strength * 0.08;
 
         brightness = Math.max(
           0,
