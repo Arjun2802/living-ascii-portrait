@@ -115,63 +115,52 @@
   // Calculate face-only crop
   
 function calculateFaceCrop() {
-  if (!landmarks) return null;
+  if (!landmarks || !image) return null;
 
-  const originalPoints = FACE_OVAL.map(index => ({
-    x: landmarks[index].x,
-    y: landmarks[index].y
+  const original = FACE_OVAL.map(index => ({
+    x: landmarks[index].x * image.width,
+    y: landmarks[index].y * image.height
   }));
 
-  const centerX =
-    originalPoints.reduce((s, p) => s + p.x, 0) /
-    originalPoints.length;
+  const centerX = original.reduce((s,p) => s+p.x,0) / original.length;
+  const centerY = original.reduce((s,p) => s+p.y,0) / original.length;
 
-  const centerY =
-    originalPoints.reduce((s, p) => s + p.y, 0) /
-    originalPoints.length;
-
-  // Expand the face boundary to preserve more of the head
-  const points = originalPoints.map(p => ({
-    x: Math.max(0, Math.min(1,
-      centerX + (p.x - centerX) * 1.28
+  // Expand sideways to include hair
+  // Expand more above the forehead than below the chin
+  const points = original.map(p => ({
+    x: Math.max(0, Math.min(image.width,
+      centerX + (p.x-centerX)*1.55
     )),
-    y: Math.max(0, Math.min(1,
-      centerY + (p.y - centerY) * 1.38
+    y: Math.max(0, Math.min(image.height,
+      centerY + (p.y-centerY)*(p.y < centerY ? 1.65 : 1.15)
     ))
   }));
 
-  const xs = points.map(p => p.x * image.width);
-  const ys = points.map(p => p.y * image.height);
+  const xs = points.map(p => p.x);
+  const ys = points.map(p => p.y);
 
-  const minX = Math.max(0, Math.min(...xs));
-  const maxX = Math.min(image.width, Math.max(...xs));
-
-  const minY = Math.max(0, Math.min(...ys));
-  const maxY = Math.min(image.height, Math.max(...ys));
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
 
   return {
     x: minX,
     y: minY,
-    width: maxX - minX,
-    height: maxY - minY,
-    points: points.map(p => ({
-      x: p.x * image.width,
-      y: p.y * image.height
-    }))
+    width: maxX-minX,
+    height: maxY-minY,
+    points
   };
 }
 
 
   // Convert original face landmarks to cropped canvas coordinates
   function mapPoint(p, width, height) {
-    return {
-      x: ((p.x * image.width - faceCrop.x) /
-        faceCrop.width) * width,
-
-      y: ((p.y * image.height - faceCrop.y) /
-        faceCrop.height) * height
-    };
-  }
+  return {
+    x: ((p.x - faceCrop.x) / faceCrop.width) * width,
+    y: ((p.y - faceCrop.y) / faceCrop.height) * height
+  };
+}
 
   // Create face mask: everything outside the face stays black
   
@@ -325,7 +314,10 @@ function drawFaceOnly(width, height) {
 
     if (!faceCrop) return;
 
-    const cols = Number(density.value) * 12;
+    const cols = Math.max(
+  100,
+  Math.min(200, Math.floor(stage.clientWidth / 3.2))
+);
 
     const rows = Math.max(
       1,
